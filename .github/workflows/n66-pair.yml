@@ -1,0 +1,77 @@
+name: N66 paired kernels
+on:
+  push:
+    branches: [ci/n66-pair]
+    paths: ['.github/workflows/n66-pair.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'borocode/orchard-linux'
+    name: apple-16k (${{ matrix.label }})
+    runs-on: ubuntu-24.04-arm
+    container: debian:bookworm
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: stock
+            revision: 16d52905a4358a96e1f07d8fab2729418379ee55
+          - label: pr587
+            revision: 9138a43fe1df8f9b63f3bd550035678aa35d2a2e
+    defaults:
+      run:
+        shell: bash
+    env:
+      ORCHARD_BUILD_NATIVE: '1'
+      ORCHARD_BUILD_ENV_ID: debian-bookworm-arm64-llvm19
+      REVISION: ${{ matrix.revision }}
+      LABEL: ${{ matrix.label }}
+    steps:
+      - name: Bootstrap
+        run: apt-get update && apt-get install -y git ca-certificates python3 pigz
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.revision }}
+          path: linux
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: OrchardLinux/orchard
+          ref: 2e5516667bf1fd2a1b8075fa00aa8bed867aa2a9
+          path: orchard
+          persist-credentials: false
+      - name: Install Orchard toolchain
+        run: bash orchard/kernel/install-toolchain
+      - name: Build Apple 16K kernel, modules and device trees
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD/linux"
+          git config --global --add safe.directory "$PWD/orchard"
+          test "$(git -C linux rev-parse HEAD)" = "$REVISION"
+          export ORCHARD_CACHE_DIR="$PWD/out/cache" CCACHE_DIR="$PWD/out/cache/ccache/kernel"
+          mkdir -p "$CCACHE_DIR"
+          bash orchard/kernel/build apple-16k --kernel-tree "$PWD/linux" --output "$PWD/out/kernel"
+      - name: Verify and package
+        run: |
+          set -euo pipefail
+          git -C linux rev-parse HEAD HEAD^{tree} > out/kernel/SOURCE
+          git -C orchard rev-parse HEAD >> out/kernel/SOURCE
+          cd out/kernel
+          test -s dtbs/s8000-n66.dtb
+          test -s Image.gz
+          test -s kernel.release
+          test -n "$(find lib -name 'apple_z2.ko*' -print -quit)"
+          grep -Fx CONFIG_TOUCHSCREEN_APPLE_Z2=m config
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          tar -cf "../n66-$LABEL.tar" .
+          cd ..
+          sha256sum "n66-$LABEL.tar" > "n66-$LABEL.tar.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: n66-${{ matrix.label }}
+          path: out/n66-*.tar*
+          if-no-files-found: error
+          retention-days: 14
